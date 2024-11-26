@@ -143,7 +143,13 @@ signals:
 
 private:
 
-   void           connectComEvents(void);
+   enum eObjektMarker_e {
+      eOBJECT_MARKER_DIGITAL_CONFIG = 1
+   };
+
+   void              configureDigitalModule(uint8_t ubNetV, uint8_t ubNodeIdV);
+
+   void              connectComEvents(void);
 
 
    uint8_t           ubCanChannelP;
@@ -171,9 +177,19 @@ private:
 
    ComNode_ts        atsComNodeP[127];
 
+
+   //-----------------------------------------------------------------------------------------
+   // example configuration of digital I/O module in starter-kit
+   //
+   CoObject_ts       atsConfigDigitalP[2];
+   uint32_t          ulConfigObjectCountP;
+   uint32_t          ulConfigIdentifierP;
+   uint32_t          ulConfigPortDirectionP;
+   bool              btDigitalModuleFoundP;
+   
    QTimer            clTimerP;         // cyclic event timer
       
-   //----------------------------------------------------------------------------------------------
+   //-----------------------------------------------------------------------------------------
    // file descriptor and notifier for SIGHUP, SIGINT and SIGTERM
    //
    static int32_t    aslSigHupFdP[2];

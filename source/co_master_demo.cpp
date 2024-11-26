@@ -208,6 +208,32 @@ CoMasterDemo::~CoMasterDemo()
 
 }
 
+//--------------------------------------------------------------------------------------------------------------------//
+// CoMasterDemo::configureDigitalModule()                                                                             //
+//                                                                                                                    //
+//--------------------------------------------------------------------------------------------------------------------//
+void  CoMasterDemo::configureDigitalModule(uint8_t ubNetV, uint8_t ubNodeIdV)
+{
+   //---------------------------------------------------------------------------------------------------
+   // We use ComSdoWriteObject() to configure two object dictionary entries by one call. After
+   // the configuration is done, the handler onSdoEventObjectReady() is called. The object marker
+   // is evaluated in this handler (is set to eOBJECT_MARKER_DIGITAL_CONFIG).
+   //
+   ulConfigObjectCountP    = 2;
+   ulConfigIdentifierP     = 0x333;    // identifier value is 0x333
+   ulConfigPortDirectionP  = 0xFF;     // set all terminals to output
+   
+   uint8_t ubSdoClientT = ComSdoGetClient(ubNetV);
+   ComSdoWriteObject(ubNetV, ubSdoClientT, ubNodeIdV, &atsConfigDigitalP[0], &ulConfigObjectCountP);
+
+   //---------------------------------------------------------------------------------------------------
+   // Configure a TPDO on the uMIC.200 controller which has a DLC value of 1. The PDO is triggered
+   // when ComPdoSendAsync() is called. 
+   //
+   ComPdoConfig(ubNetV, 0, ePDO_DIR_TRM, 0x333, 1, ePDO_TYPE_EVENT_PROFILE, 0);
+   ComPdoEnable(ubNetV, 0, ePDO_DIR_TRM, 1);
+}
+
 
 //--------------------------------------------------------------------------------------------------------------------//
 // CoMasterDemo::connectComEvents()                                                                                   //
@@ -404,6 +430,7 @@ void  CoMasterDemo::onNmtEventStateChange( uint8_t ubNetV, uint8_t ubNodeIdV, ui
 //--------------------------------------------------------------------------------------------------------------------//
 void  CoMasterDemo::onPdoEventReceive(uint8_t ubNetV, uint16_t uwPdoV)
 {
+   fprintf(stdout, "can%d: PDO %03d - \n",           ubNetV, uwPdoV);
 }
 
 
@@ -428,6 +455,14 @@ void  CoMasterDemo::onSdoEventObjectReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoO
    switch (ptsCoObjV->ubMarker)
    {
       //-------------------------------------------------------------------------------------------
+      // configuration of digital I/O module of starter-kit done
+      //
+      case eOBJECT_MARKER_DIGITAL_CONFIG:
+         ComNodeSetHbProdTime(ubNetV,  ubNodeIdV, uwDeviceHeartbeatT);
+         btDigitalModuleFoundP = true;
+         break;
+
+      //-------------------------------------------------------------------------------------------
       // device has been scanned, print some infomation
       //
       case eCOM_SDO_MARKER_NODE_GET_INFO:
@@ -441,7 +476,19 @@ void  CoMasterDemo::onSdoEventObjectReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoO
          fprintf(stdout, "                Revision number : %d  \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_RN);
          fprintf(stdout, "                Serial number   : %d  \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_SN);
          fprintf(stdout, "                Device name     : %s  \n", atsComNodeP[ubNodeIdV - 1].aubIdx1008_DN);
-         ComNodeSetHbProdTime(ubNetV,  ubNodeIdV, uwDeviceHeartbeatT);
+
+         //-----------------------------------------------------------------------------------
+         // identify the digital I/O module of the starter-kit by vendor-ID and product code
+         //
+         if ( (atsComNodeP[ubNodeIdV - 1].ulIdx1018_VI == 0x0000000E) &&
+              (((atsComNodeP[ubNodeIdV - 1].ulIdx1018_PC) / 1000) == 1286) )
+         {
+            configureDigitalModule(ubNetV, ubNodeIdV);
+         }
+         else
+         {
+            ComNodeSetHbProdTime(ubNetV,  ubNodeIdV, uwDeviceHeartbeatT);
+         }
 
          break;
       }
@@ -592,6 +639,9 @@ void CoMasterDemo::onSigTerm(void)
 //--------------------------------------------------------------------------------------------------------------------//
 void CoMasterDemo::onTimerEvent(void)
 {
+   static uint32_t   ulTenMilliSecondsS = 0;
+   static uint8_t    aubPdoDataS[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+
    //---------------------------------------------------------------------------------------------------
    // Process CAN message handling by the CANopen stack
    //
@@ -611,6 +661,22 @@ void CoMasterDemo::onTimerEvent(void)
          btSdoActiveP = true;
       }
    }
+
+   //---------------------------------------------------------------------------------------------------
+   // A digital I/O module from the starter-kit has benn found. Trigger transmission of configured 
+   // TPDO every second here. 
+   //
+   if (btDigitalModuleFoundP)
+   {
+      if ((ulTenMilliSecondsS % 100) == 0)
+      {
+         ComPdoSetData(ubNetworkP, 0, ePDO_DIR_TRM, &aubPdoDataS[0]);
+         ComPdoSendAsync(ubNetworkP, 0);
+         aubPdoDataS[0]++;
+      }
+   }
+
+   ulTenMilliSecondsS++;
 }
 
 
@@ -804,6 +870,7 @@ void  CoMasterDemo::start(void)
    fprintf(stdout, "###############################################################################\n");
    fprintf(stdout, "\n");
    fprintf(stdout, "Using library: %s\n", ComMgrGetVersionString(eCOM_VERSION_STACK));
+   fprintf(stdout, "Configuration: \n%s\n", ComMgrGetConfiguration());
    fprintf(stdout, "Use CTRL-C to quit this demo.\n");
    fprintf(stdout, "\n");
 
@@ -820,7 +887,7 @@ void  CoMasterDemo::start(void)
    // The bitrate value is a dummy here, since the bitrate is set via the CANpie server configuration 
    // file.
    //
-   ComMgrInit(ubCanChannelP, ubNetworkP, eCP_BITRATE_500K, ubMasterNodeIdP, eCOM_MODE_NMT_MASTER);
+   ComMgrInit(ubCanChannelP, ubNetworkP, eCP_BITRATE_500K, ubMasterNodeIdP, eCOM_MODE_J1939 | eCOM_MODE_NMT_MASTER);
 
    //---------------------------------------------------------------------------------------------------
    // Initialise an empty device information structre and add it to the master for later calls
@@ -832,6 +899,24 @@ void  CoMasterDemo::start(void)
       ComMgrNodeAdd(ubNetworkP, ubNodeIdT, &atsComNodeP[ubNodeIdT - 1]);
    }
 
+   //---------------------------------------------------------------------------------------------------
+   // Configuration of the digital I/O module in the starter-kit:
+   // RPDO identifier (1400:01h) - 333h
+   // Port direction  (5FF5:00h) - all outputs
+   //
+   atsConfigDigitalP[0].uwIndex     = 0x1400;
+   atsConfigDigitalP[0].ubSubIndex  = 0x01;
+   atsConfigDigitalP[0].ulDataSize  = 4;
+   atsConfigDigitalP[0].ubMarker    = eOBJECT_MARKER_DIGITAL_CONFIG;
+   atsConfigDigitalP[0].pvdData     = &ulConfigIdentifierP;
+
+   atsConfigDigitalP[1].uwIndex     = 0x5FF5;
+   atsConfigDigitalP[1].ubSubIndex  = 0x00;
+   atsConfigDigitalP[1].ulDataSize  = 1;
+   atsConfigDigitalP[1].ubMarker    = eOBJECT_MARKER_DIGITAL_CONFIG;
+   atsConfigDigitalP[1].pvdData     = &ulConfigPortDirectionP;
+
+   btDigitalModuleFoundP = false;
 
    //---------------------------------------------------------------------------------------------------
    // start the CANopen master stack
