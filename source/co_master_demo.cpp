@@ -49,6 +49,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+
 /*--------------------------------------------------------------------------------------------------------------------*\
 ** Definitions                                                                                                        **
 **                                                                                                                    **
@@ -87,6 +88,37 @@ int32_t  CoMasterDemo::aslSigHupFdP[]  = {0, 0};
 int32_t  CoMasterDemo::aslSigIntFdP[]  = {0, 0};
 int32_t  CoMasterDemo::aslSigTermFdP[] = {0, 0};
 
+uint8_t  CoMasterDemo::ubDigitalOutputP = 0;
+
+
+static const ComPdoMapping_ts atsTrmPdoMapListC[] =
+{
+   //----------------------------------------------------------------
+   // start entry
+   //
+   {
+      .ulMapEntry  = 0x00000000,
+      .pvdData     = nullptr,
+      .pfnHandler  = nullptr
+   },
+
+   {
+      .ulMapEntry  = 0x20010108,
+      .pvdData     = &CoMasterDemo::ubDigitalOutputP,
+      .pfnHandler  = nullptr
+   },
+
+   //----------------------------------------------------------------
+   // last entry
+   //
+   {
+      .ulMapEntry  = 0xFFFFFFFF,
+      .pvdData     = nullptr,
+      .pfnHandler  = nullptr
+   }
+};
+
+
 //--------------------------------------------------------------------------------------------------------------------//
 // ComMgrUserInit()                                                                                                   //
 //                                                                                                                    //
@@ -96,7 +128,7 @@ ComStatus_tv ComMgrUserInit(uint8_t ubNetV)
    Q_UNUSED(ubNetV);
 
 
-   return (eCOM_ERR_OK);
+   return (eCOM_ERR_NONE);
 }
 
 
@@ -127,7 +159,6 @@ int main(int argc, char *argv[])
    //
    CoMasterDemo clMainT;
 
-   
    //---------------------------------------------------------------------------------------------------
    // connect the signal between application and main class for quit
    //
@@ -152,7 +183,7 @@ CoMasterDemo::CoMasterDemo()
 {
    ubCanChannelP   = eCP_CHANNEL_1;
    ubNetworkP      = eCOM_NET_1;
-   ubMasterNodeIdP = 125;
+   ubMasterNodeIdP = 127;
 
    uwHeartbeatTimeP = 0;
 
@@ -228,10 +259,23 @@ void  CoMasterDemo::configureDigitalModule(uint8_t ubNetV, uint8_t ubNodeIdV)
 
    //---------------------------------------------------------------------------------------------------
    // Configure a TPDO on the uMIC.200 controller which has a DLC value of 1. The PDO is triggered
-   // when ComPdoSendAsync() is called. 
+   // when ComPdoTrmMapEvent() is called. 
    //
    ComPdoConfig(ubNetV, 0, ePDO_DIR_TRM, 0x333, 1, ePDO_TYPE_EVENT_PROFILE, 0);
    ComPdoEnable(ubNetV, 0, ePDO_DIR_TRM, 1);
+
+   //---------------------------------------------------------------------------------------------------
+   // Add list of mappable objects
+   //
+   ComPdoAddMappingList(ubNetV, nullptr, atsTrmPdoMapListC);
+
+
+   //---------------------------------------------------------------------------------------------------
+   // Setup a mapping for TPDO1
+   //
+   ComPdoTrmMapEnable(ubNetV, 0, 0);                 // disable mapping
+   ComPdoTrmMapAdd(   ubNetV, 0, 0, 0x20010108);     // 2001:01h
+   ComPdoTrmMapEnable(ubNetV, 0, 1);                 // enable mapping, 1 entry
 }
 
 
@@ -260,9 +304,9 @@ void  CoMasterDemo::connectComEvents(void)
 
    connect(pclCoEventT, &QCoEvent::comPdoEventTimeout,          this, &CoMasterDemo::onPdoEventTimeout);
 
-   connect(pclCoEventT, &QCoEvent::comSdoEventObjectReady,      this, &CoMasterDemo::onSdoEventObjectReady);
+   connect(pclCoEventT, &QCoEvent::comObjectEventReady,         this, &CoMasterDemo::onObjectEventReady);
 
-   connect(pclCoEventT, &QCoEvent::comSdoEventTimeout,          this, &CoMasterDemo::onSdoEventTimeout);
+   connect(pclCoEventT, &QCoEvent::comObjectEventTimeout,       this, &CoMasterDemo::onObjectEventTimeout);
 }
 
 
@@ -272,16 +316,43 @@ void  CoMasterDemo::connectComEvents(void)
 //--------------------------------------------------------------------------------------------------------------------//
 void  CoMasterDemo::onEmcyConsEventReceive(uint8_t ubNetV, uint8_t ubNodeIdV)
 {
-   uint8_t  aubDataT[8];
-   uint16_t uwEmcyCodeT;
+   uint16_t          uwEmcyConsCountT = 0;
+   CpCanMsg_ts       tsEmcyMessageT;
+   uint8_t           ubNodeIdFromIdT;
+   uint16_t          uwEmcyCodeT;
+   uint8_t           ubErrorRegisterT;
 
-   ComEmcyConsGetData(ubNetV,ubNodeIdV,&aubDataT[0]);
-   uwEmcyCodeT = aubDataT[1];
-   uwEmcyCodeT = uwEmcyCodeT << 8;
-   uwEmcyCodeT = uwEmcyCodeT | aubDataT[0];
+   //---------------------------------------------------------------------------------------------------
+   // This handler is called upon reception of an EMCY. In this example we read EMCY messages from the
+   // receive queue until the queue is empty. In this example we do not care for the node-ID of the
+   // producer.
+   //
+   (void) ubNodeIdV;
 
-   fprintf(stdout, "can%d: NID %03d - EMCY code %04X, error register value %d\n",
-           ubNetV, ubNodeIdV, uwEmcyCodeT, aubDataT[2]);
+   ComEmcyConsQueueCount(ubNetV, &uwEmcyConsCountT);
+   while (uwEmcyConsCountT > 0)
+   {
+      //-------------------------------------------------------------------------------------------
+      // Clear CAN frame structure, the frame format does not matter here
+      //
+      CpMsgInit(&tsEmcyMessageT, CP_MSG_FORMAT_CBFF);
+      ComEmcyConsQueueFetch(ubNetV, &tsEmcyMessageT);
+      uwEmcyConsCountT--;
+
+
+      //-------------------------------------------------------------------------------------------
+      // extract the node-ID from the identifier
+      //
+      ubNodeIdFromIdT   = (uint8_t) (CpMsgGetIdentifier(&tsEmcyMessageT) - 0x80U);
+      uwEmcyCodeT       = CpMsgGetData(&tsEmcyMessageT, 1);
+      uwEmcyCodeT     <<= 8;
+      uwEmcyCodeT      |= CpMsgGetData(&tsEmcyMessageT, 0);
+      ubErrorRegisterT  = CpMsgGetData(&tsEmcyMessageT, 2);
+      fprintf(stdout, "can%d: NID %03d - EMCY code %04X, error register value %d\n",
+              ubNetV, ubNodeIdFromIdT, uwEmcyCodeT, ubErrorRegisterT);
+
+   }
+   
 }
 
 
@@ -375,6 +446,11 @@ void  CoMasterDemo::onNmtEventMasterDetection(uint8_t ubNetV, uint8_t ubResultV)
       //
       ComSyncSetCycleTime(ubNetV, ulSyncTimeP);
       ComSyncEnable(ubNetV, 1);
+
+      //--------------------------------------------------------------------------------------
+      // Enable EMCY consumer queue
+      //
+      ComEmcyConsQueueEnable(ubNetV);
    }
    else
    {
@@ -447,8 +523,7 @@ void  CoMasterDemo::onPdoEventTimeout(uint8_t ubNetV, uint16_t uwPdoNumV)
 // CoMasterDemo::onSdoEventObjectReady()                                                                              //
 //                                                                                                                    //
 //--------------------------------------------------------------------------------------------------------------------//
-void  CoMasterDemo::onSdoEventObjectReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV, 
-                                          uint32_t * pulAbortV)
+void  CoMasterDemo::onObjectEventReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV, uint32_t ulAbortV)
 {
    uint16_t uwDeviceHeartbeatT = 500;
 
@@ -465,17 +540,9 @@ void  CoMasterDemo::onSdoEventObjectReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoO
       //-------------------------------------------------------------------------------------------
       // device has been scanned, print some infomation
       //
-      case eCOM_SDO_MARKER_NODE_GET_INFO:
+      case eCOM_OBJECT_MARKER_NODE_GET_INFO:
       {
-         uint32_t ulProfileT = atsComNodeP[ubNodeIdV - 1].ulIdx1000_DT;
-         ulProfileT = ulProfileT & 0x0000FFFF;  // mask the profile
-         fprintf(stdout, "can%d: NID %03d - Device profile  : %03d\n", ubNetV, ubNodeIdV, ulProfileT);
-         fprintf(stdout, "                Error code      : %02d\n", atsComNodeP[ubNodeIdV - 1].ubIdx1001_ER);
-         fprintf(stdout, "                Vendor ID       : %d  \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_VI);
-         fprintf(stdout, "                Product code    : %d  \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_PC);
-         fprintf(stdout, "                Revision number : %d  \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_RN);
-         fprintf(stdout, "                Serial number   : %d  \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_SN);
-         fprintf(stdout, "                Device name     : %s  \n", atsComNodeP[ubNodeIdV - 1].aubIdx1008_DN);
+         showModuleIdentity(ubNetV, ubNodeIdV);
 
          //-----------------------------------------------------------------------------------
          // identify the digital I/O module of the starter-kit by vendor-ID and product code
@@ -497,7 +564,7 @@ void  CoMasterDemo::onSdoEventObjectReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoO
       // heartbeat has been configured, now setup the consumer heartbeat time inside the master
       // and remove the device from the scan queue.
       //
-      case eCOM_SDO_MARKER_NODE_SET_HEARTBEAT:
+      case eCOM_OBJECT_MARKER_NODE_SET_HEARTBEAT:
       {
          ComNmtSetHbConsTime(ubNetV, ubNodeIdV, uwDeviceHeartbeatT * 3);
 
@@ -508,6 +575,7 @@ void  CoMasterDemo::onSdoEventObjectReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoO
          // set node to operational
          //
          ComNmtSetNodeState(ubNetV, ubNodeIdV, eCOM_NMT_STATE_OPERATIONAL);
+         ComEmcyConsEnable(ubNetV, ubNodeIdV, 1);
          break;
       }
 
@@ -524,8 +592,7 @@ void  CoMasterDemo::onSdoEventObjectReady(uint8_t ubNetV, uint8_t ubNodeIdV, CoO
 // CoMasterDemo::onSdoEventProgress()                                                                                 //
 //                                                                                                                    //
 //--------------------------------------------------------------------------------------------------------------------//
-void  CoMasterDemo::onSdoEventProgress(uint8_t ubNetV, uint8_t ubNodeIdV, uint16_t uwIndexV, uint8_t ubSubIndexV,
-                                       uint32_t ulByteCntV)
+void  CoMasterDemo::onObjectEventProgress(uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV, uint32_t ulByteCntV)
 {
 
 }
@@ -535,11 +602,15 @@ void  CoMasterDemo::onSdoEventProgress(uint8_t ubNetV, uint8_t ubNodeIdV, uint16
 // CoMasterDemo::onSdoEventTimeout()                                                                                  //
 //                                                                                                                    //
 //--------------------------------------------------------------------------------------------------------------------//
-void  CoMasterDemo::onSdoEventTimeout(uint8_t ubNetV, uint8_t ubNodeIdV, uint16_t uwIndexV, uint8_t ubSubIndexV)
+void  CoMasterDemo::onObjectEventTimeout(uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV)
 {
-   fprintf(stdout, "can%d: NID %03d - SDO timeout condition, object %04Xh:%02Xh\n", ubNetV, ubNodeIdV,  
-           uwIndexV,ubSubIndexV);
+   if (ptsCoObjV != NULL)
+   {
+      fprintf( stdout, "can%d: NID %03d - SDO timeout condition, object %04Xh:%02Xh\n", ubNetV, ubNodeIdV,  
+               ptsCoObjV->uwIndex, ptsCoObjV->ubSubIndex);
 
+
+   }
    btSdoActiveP = false;
 
 }
@@ -640,7 +711,6 @@ void CoMasterDemo::onSigTerm(void)
 void CoMasterDemo::onTimerEvent(void)
 {
    static uint32_t   ulTenMilliSecondsS = 0;
-   static uint8_t    aubPdoDataS[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 
    //---------------------------------------------------------------------------------------------------
    // Process CAN message handling by the CANopen stack
@@ -663,16 +733,15 @@ void CoMasterDemo::onTimerEvent(void)
    }
 
    //---------------------------------------------------------------------------------------------------
-   // A digital I/O module from the starter-kit has benn found. Trigger transmission of configured 
+   // A digital I/O module from the starter-kit has been found. Trigger transmission of configured 
    // TPDO every second here. 
    //
    if (btDigitalModuleFoundP)
    {
       if ((ulTenMilliSecondsS % 100) == 0)
       {
-         ComPdoSetData(ubNetworkP, 0, ePDO_DIR_TRM, &aubPdoDataS[0]);
-         ComPdoSendAsync(ubNetworkP, 0);
-         aubPdoDataS[0]++;
+         ubDigitalOutputP++;
+         ComPdoTrmMapEvent(ubNetworkP, 0x20010108);     // 2001:01h
       }
    }
 
@@ -792,9 +861,58 @@ void  CoMasterDemo::runCmdParser(void)
 }
 
 
+//--------------------------------------------------------------------------------------------------------------------//
+// CoMasterDemo::showModuleIdentity()                                                                                 //
+//                                                                                                                    //
+//--------------------------------------------------------------------------------------------------------------------//
+void CoMasterDemo::showModuleIdentity(uint8_t ubNetV, uint8_t ubNodeIdV)
+{
+   uint32_t ulProfileT = atsComNodeP[ubNodeIdV - 1].ulIdx1000_DT;
+   char     szVendorT[128];
+
+   ulProfileT = ulProfileT & 0x0000FFFF;  // mask the profile
+   
+   fprintf(stdout, "can%d: NID %03d - Device profile  : %03d\n", ubNetV, ubNodeIdV, ulProfileT);
+   
+   fprintf(stdout, "                Error code      : %02d\n", atsComNodeP[ubNodeIdV - 1].ubIdx1001_ER);
+   
+   if (atsComNodeP[ubNodeIdV - 1].ulIdx1018_VI == 0x0000EU)
+   {
+      fprintf(stdout, "                Vendor ID       : MicroControl GmbH & Co. KG (%08Xh) \n", 
+                                                         atsComNodeP[ubNodeIdV - 1].ulIdx1018_VI);
+   
+      uint32_t ulProductCodeT = atsComNodeP[ubNodeIdV - 1].ulIdx1018_PC;
+      fprintf(stdout, "                Product code    : %02d.%02d.%03d (%08Xh) \n", (ulProductCodeT / 100000), 
+                                                                                     ((ulProductCodeT / 1000) % 100),
+                                                                                     (ulProductCodeT % 1000),
+                                                                                     ulProductCodeT );
+      uint32_t ulRevisionStackT = atsComNodeP[ubNodeIdV - 1].ulIdx1018_RN;
+      ulRevisionStackT >>= 16;
+      uint32_t ulRevisionAppT   = atsComNodeP[ubNodeIdV - 1].ulIdx1018_RN;
+      ulRevisionAppT &= 0x0000FFFFU;
+
+      fprintf(stdout, "                Revision number : %d.%02d (application)    \n", ulRevisionAppT / 256,
+                                                                                       ulRevisionAppT % 256);
+      fprintf(stdout, "                                  %d.%02d (protocol stack) \n", ulRevisionStackT / 256,
+                                                                                       ulRevisionStackT % 256);
+
+      fprintf(stdout, "                Serial number   : %d  \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_SN);
+   }
+   else
+   {
+      fprintf(stdout, "                Vendor ID       : %08Xh \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_VI);
+   
+      fprintf(stdout, "                Product code    : %08Xh \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_PC);
+   
+      fprintf(stdout, "                Revision number : %08Xh \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_RN);
+      fprintf(stdout, "                Serial number   : %08Xh \n", atsComNodeP[ubNodeIdV - 1].ulIdx1018_SN);
+   }
+
+   fprintf(stdout, "                Device name     : %s  \n", atsComNodeP[ubNodeIdV - 1].aubIdx1008_DN);
+}
 
 //--------------------------------------------------------------------------------------------------------------------//
-// Comet::signalHandlerHup()                                                                                          //
+// CoMasterDemo::signalHandlerHup()                                                                                   //
 // handle SIGHUB                                                                                                      //
 //--------------------------------------------------------------------------------------------------------------------//
 void  CoMasterDemo::signalHandlerHup(int32_t slUnusedV)
@@ -815,7 +933,7 @@ void  CoMasterDemo::signalHandlerHup(int32_t slUnusedV)
 
 
 //--------------------------------------------------------------------------------------------------------------------//
-// Comet::signalHandlerInt()                                                                                          //
+// CoMasterDemo::signalHandlerInt()                                                                                   //
 // write a value to the socket for SIGINT                                                                             //
 //--------------------------------------------------------------------------------------------------------------------//
 void  CoMasterDemo::signalHandlerInt(int32_t slUnusedV)
@@ -835,7 +953,7 @@ void  CoMasterDemo::signalHandlerInt(int32_t slUnusedV)
 
 
 //--------------------------------------------------------------------------------------------------------------------//
-// Comet::signalHandlerTerm()                                                                                         //
+// CoMasterDemo::signalHandlerTerm()                                                                                  //
 // write a value to the socket for SIGTERM                                                                            //
 //--------------------------------------------------------------------------------------------------------------------//
 void  CoMasterDemo::signalHandlerTerm(int32_t slUnusedV)
@@ -874,20 +992,21 @@ void  CoMasterDemo::start(void)
    fprintf(stdout, "Use CTRL-C to quit this demo.\n");
    fprintf(stdout, "\n");
 
-   //---------------------------------------------------------------------------------------------------
-   // The function ComMgrNetTimerEvent() is called every 10 ms inside onTimerEvent(). We tell the 
-   // CANopen master stack about this update period here in order to work with correkt timer
-   // ticks inside the stack. Please note that the parameter defines the time in micro-seconds.
-   //
-   ComTmrSetPeriod(TIMER_CYCLE_PERIOD * 1000);
-   clTimerP.start(TIMER_CYCLE_PERIOD);
+
 
    //---------------------------------------------------------------------------------------------------
    // Initialise the CANopen master stack
    // The bitrate value is a dummy here, since the bitrate is set via the CANpie server configuration 
    // file.
    //
-   ComMgrInit(ubCanChannelP, ubNetworkP, eCP_BITRATE_500K, ubMasterNodeIdP, eCOM_MODE_J1939 | eCOM_MODE_NMT_MASTER);
+   ComMgrInit(ubCanChannelP, ubNetworkP, eCP_BITRATE_500K, ubMasterNodeIdP, eCOM_MODE_NMT_MASTER);
+
+   //---------------------------------------------------------------------------------------------------
+   // The function ComMgrNetTimerEvent() is called every 10 ms inside onTimerEvent(). We tell the 
+   // CANopen master stack about this update period here in order to work with correkt timer
+   // ticks inside the stack. Please note that the parameter defines the time in micro-seconds.
+   //
+   ComTmrSetPeriod(TIMER_CYCLE_PERIOD * 1000);
 
    //---------------------------------------------------------------------------------------------------
    // Initialise an empty device information structre and add it to the master for later calls
@@ -923,6 +1042,7 @@ void  CoMasterDemo::start(void)
    //
    ComMgrStart(ubNetworkP);
 
+   clTimerP.start(TIMER_CYCLE_PERIOD);
 
    //---------------------------------------------------------------------------------------------------
    // start master detection procedure

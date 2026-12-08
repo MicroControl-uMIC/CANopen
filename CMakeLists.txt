@@ -15,7 +15,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 include_directories(SYSTEM /opt/umic200/sysroot/usr/local/include)
 
 
-project(canopen-demo VERSION 1.2.0)
+project(canopen-demo VERSION 1.4.0)
 
 set(CMAKE_AUTOMOC ON)
 
@@ -28,4 +28,4 @@ find_package(Qt5 COMPONENTS Core REQUIRED)
 
 
 add_executable(${PROJECT_NAME} source/co_master_demo.cpp)
-target_link_libraries(${PROJECT_NAME} QCANopenMaster Qt5::Core)
+target_link_libraries(${PROJECT_NAME} CANopen Qt5::Core)

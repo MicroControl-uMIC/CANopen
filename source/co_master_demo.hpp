@@ -50,6 +50,7 @@
 #include <QtCore/QTimer>
 
 #include "canopen_master.h"
+//#include "cp_msg.h"
 
 //-----------------------------------------------------------------------------------------------------------
 /*!
@@ -77,6 +78,12 @@ public:
    void           start();
 
    void           stop();
+
+
+   //----------------------------------------------------------------------------------------------
+   // digital output state
+   //
+   static uint8_t ubDigitalOutputP;
 
 public slots:
 
@@ -127,12 +134,11 @@ private slots:
 
    void           onPdoEventTimeout(uint8_t ubNetV, uint16_t uwPdoNumV);
 
-   void           onSdoEventObjectReady( uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV, uint32_t * pulAbortV);
+   void           onObjectEventReady( uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV, uint32_t ulAbortV);
 
-   void           onSdoEventProgress(uint8_t ubNetV, uint8_t ubNodeIdV, uint16_t uwIndexV, uint8_t ubSubIndexV,
-                          uint32_t ulByteCntV);
+   void           onObjectEventProgress(uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV, uint32_t ulByteCntV);
 
-   void           onSdoEventTimeout(uint8_t ubNetV, uint8_t ubNodeIdV, uint16_t uwIndexV, uint8_t ubSubIndexV);
+   void           onObjectEventTimeout(uint8_t ubNetV, uint8_t ubNodeIdV, CoObject_ts * ptsCoObjV);
 
    void           onTimerEvent(void);
 
@@ -151,7 +157,8 @@ private:
 
    void              connectComEvents(void);
 
-
+   void              showModuleIdentity(uint8_t ubNetV, uint8_t ubNodeIdV);
+   
    uint8_t           ubCanChannelP;
    uint8_t           ubNetworkP;
    uint8_t           ubMasterNodeIdP;
@@ -185,6 +192,7 @@ private:
    uint32_t          ulConfigObjectCountP;
    uint32_t          ulConfigIdentifierP;
    uint32_t          ulConfigPortDirectionP;
+
    bool              btDigitalModuleFoundP;
    
    QTimer            clTimerP;         // cyclic event timer
